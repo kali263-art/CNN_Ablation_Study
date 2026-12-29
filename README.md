@@ -19,6 +19,9 @@ As my first Jupyter Notebook experiment, I originally trained each ablation inde
 In order to streamline training for all 4 ablations, I developed a shared experiment loop that exported each ablation's metrics into checkpoints/ablation_results.csv.
 
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/kali263-art/CNN_Ablation_Study/blob/master/CNN%20Classifier.ipynb)
+
+
 
 
 
