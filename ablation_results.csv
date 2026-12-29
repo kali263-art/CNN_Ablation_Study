@@ -1,0 +1,5 @@
+run_name,best_epoch,best_val_loss,best_val_acc_%,test_loss,test_acc_%
+cnn_2blk_drop05,13,0.2071,92.69,0.2258,92.2
+cnn_2blk_drop04,8,0.2138,92.38,0.2327,91.73
+cnn_2blk_base,7,0.2169,92.29,0.2367,91.5
+cnn_3blk,5,0.2183,91.97,0.2343,91.34
