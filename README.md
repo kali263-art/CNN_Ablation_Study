@@ -1,8 +1,6 @@
 # CNN_Ablation_Study
 Using the FashionMNIST dataset and a base CNN model, I added convolutional blocks, increased dropout, and introduced early stopping across 4 ablations to discover the best-performing configuration.
 
-<br>
-
 ## Challenges I Faced
 Initially, my ablation experiment risked data leakage due to accidentally exposing my model to test data early during training/validation. I also lacked a dedicated validation set, resulting in a biased validation signal.
 
