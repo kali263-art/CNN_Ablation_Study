@@ -1,0 +1,432 @@
+<html>
+<head>
+<title>CNN Classifier.ipynb</title>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<style type="text/css">
+.s0 { color: #bcbec4;}
+.s1 { color: #7a7e85;}
+.s2 { color: #cf8e6d;}
+.s3 { color: #bcbec4;}
+.s4 { color: #6aab73;}
+.s5 { color: #2aacb8;}
+.ls0 { height: 1px; border-width: 0; color: #43454a; background-color:#43454a}
+</style>
+</head>
+<body bgcolor="#191a1c">
+<table CELLSPACING=0 CELLPADDING=5 COLS=1 WIDTH="100%" BGCOLOR="#606060" >
+<tr><td><center>
+<font face="Arial, Helvetica" color="#000000">
+CNN Classifier.ipynb</font>
+</center></td></tr></table>
+<pre><span class="s0">#%% md 
+# Optimized Apparel Classifier CNN <hr class="ls0">#%% md 
+## Project Goals: Reverse-Engineer a CNN Apparel Classifier to inspect layer mechanics and optimize the model through 4 ablations. <hr class="ls0">#%% 
+</span><span class="s1"># Required Libraries/Packages</span>
+<span class="s2">import </span><span class="s0">matplotlib</span><span class="s3">.</span><span class="s0">pyplot </span><span class="s2">as </span><span class="s0">plt</span>
+<span class="s2">import </span><span class="s0">torch</span>
+<span class="s2">import </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">nn </span><span class="s2">as </span><span class="s0">nn</span>
+<span class="s2">import </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">optim </span><span class="s2">as </span><span class="s0">optim</span>
+<span class="s2">import </span><span class="s0">os</span>
+<span class="s2">import </span><span class="s0">pandas </span><span class="s2">as </span><span class="s0">pd</span>
+<span class="s2">from </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">utils</span><span class="s3">.</span><span class="s0">data </span><span class="s2">import </span><span class="s0">DataLoader</span><span class="s3">, </span><span class="s0">random_split</span>
+<span class="s2">from </span><span class="s0">torchvision </span><span class="s2">import </span><span class="s0">datasets</span><span class="s3">, </span><span class="s0">transforms</span>
+<span class="s2">from </span><span class="s0">tqdm </span><span class="s2">import </span><span class="s0">tqdm</span>
+<span class="s2">from </span><span class="s0">pathlib </span><span class="s2">import </span><span class="s0">Path</span>
+
+<span class="s1"># Checkpoint directory and cross-run metrics log</span>
+<span class="s0">ckpt_dir </span><span class="s3">= </span><span class="s0">Path</span><span class="s3">(</span><span class="s4">&quot;checkpoints&quot;</span><span class="s3">)</span>
+<span class="s0">ckpt_dir</span><span class="s3">.</span><span class="s0">mkdir</span><span class="s3">(</span><span class="s0">parents</span><span class="s3">=</span><span class="s2">True</span><span class="s3">, </span><span class="s0">exist_ok</span><span class="s3">=</span><span class="s2">True</span><span class="s3">)</span>
+<span class="s0">results </span><span class="s3">= []</span>
+
+<span class="s1"># Checks hardware and selects first available processor, falls back to CPU</span>
+<span class="s0">device </span><span class="s3">= </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">device</span><span class="s3">(</span><span class="s4">&quot;cuda&quot;</span>
+    <span class="s2">if </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">cuda</span><span class="s3">.</span><span class="s0">is_available</span><span class="s3">()</span>
+    <span class="s2">else </span><span class="s4">&quot;mps&quot;</span>
+    <span class="s2">if </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">backends</span><span class="s3">.</span><span class="s0">mps</span><span class="s3">.</span><span class="s0">is_available</span><span class="s3">()</span>
+    <span class="s2">else </span><span class="s4">&quot;cpu&quot;</span><span class="s3">)</span>
+
+<span class="s0">print</span><span class="s3">(</span><span class="s4">f&quot;Using device: </span><span class="s2">{</span><span class="s0">device</span><span class="s2">}</span><span class="s4">&quot;</span><span class="s3">)</span><hr class="ls0"><span class="s0">#%% 
+</span><span class="s1"># 'transform' is an object that prepares image data in 2 steps:</span>
+<span class="s1"># 1. transforms.ToTensor() converts PIL images to PyTorch Tensors and scales values from [0, 255] to [0.0, 1.0]</span>
+<span class="s1"># 2. transforms.Normalize((0.5,), (0.5,)) rescales pixel values [0.0, 1.0] to the range [-1.0, 1.0]</span>
+<span class="s0">transform </span><span class="s3">= </span><span class="s0">transforms</span><span class="s3">.</span><span class="s0">Compose</span><span class="s3">([</span><span class="s0">transforms</span><span class="s3">.</span><span class="s0">ToTensor</span><span class="s3">(), </span><span class="s0">transforms</span><span class="s3">.</span><span class="s0">Normalize</span><span class="s3">((</span><span class="s5">0.5</span><span class="s3">,), (</span><span class="s5">0.5</span><span class="s3">,))])</span>
+
+<span class="s1"># Loads official training set and testing set from FashionMNIST</span>
+<span class="s1"># 1. full_train_dataset has 60k images</span>
+<span class="s1"># 2. test_dataset has 10k images</span>
+<span class="s0">full_train_dataset </span><span class="s3">= </span><span class="s0">datasets</span><span class="s3">.</span><span class="s0">FashionMNIST</span><span class="s3">(</span><span class="s0">root</span><span class="s3">=</span><span class="s4">&quot;./data&quot;</span><span class="s3">, </span><span class="s0">train</span><span class="s3">=</span><span class="s2">True</span><span class="s3">, </span><span class="s0">download</span><span class="s3">=</span><span class="s2">True</span><span class="s3">, </span><span class="s0">transform</span><span class="s3">=</span><span class="s0">transform</span><span class="s3">)</span>
+<span class="s0">test_dataset </span><span class="s3">= </span><span class="s0">datasets</span><span class="s3">.</span><span class="s0">FashionMNIST</span><span class="s3">(</span><span class="s0">root</span><span class="s3">=</span><span class="s4">&quot;./data&quot;</span><span class="s3">, </span><span class="s0">train</span><span class="s3">=</span><span class="s2">False</span><span class="s3">, </span><span class="s0">download</span><span class="s3">=</span><span class="s2">True</span><span class="s3">, </span><span class="s0">transform</span><span class="s3">=</span><span class="s0">transform</span><span class="s3">)</span>
+
+<span class="s1"># Splits the training data into a train set (50,000) and a validation set (10,000)</span>
+<span class="s0">train_size </span><span class="s3">= </span><span class="s5">50000</span>
+<span class="s0">val_size </span><span class="s3">= </span><span class="s5">10000</span>
+<span class="s0">split_generator </span><span class="s3">= </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">Generator</span><span class="s3">().</span><span class="s0">manual_seed</span><span class="s3">(</span><span class="s5">42</span><span class="s3">)</span>
+<span class="s0">train_dataset</span><span class="s3">, </span><span class="s0">val_dataset </span><span class="s3">= </span><span class="s0">random_split</span><span class="s3">(</span><span class="s0">full_train_dataset</span><span class="s3">, [</span><span class="s0">train_size</span><span class="s3">, </span><span class="s0">val_size</span><span class="s3">], </span><span class="s0">generator</span><span class="s3">=</span><span class="s0">split_generator</span><span class="s3">)</span>
+
+<span class="s1"># Images are divided into groups of 64 at a time to be fed to CNN</span>
+<span class="s0">batch_size </span><span class="s3">= </span><span class="s5">64</span>
+
+<span class="s1"># DataLoaders- pass data to the model</span>
+<span class="s1"># Shuffling prevents the network from memorizing the sequence of data, improving generalization and reducing bias.</span>
+<span class="s1"># Important during training because weights are still updating!!</span>
+<span class="s0">train_loader </span><span class="s3">= </span><span class="s0">DataLoader</span><span class="s3">(</span><span class="s0">train_dataset</span><span class="s3">, </span><span class="s0">batch_size</span><span class="s3">=</span><span class="s0">batch_size</span><span class="s3">, </span><span class="s0">shuffle</span><span class="s3">=</span><span class="s2">True</span><span class="s3">)</span>
+<span class="s1"># Shuffling is unnecessary while validating/testing because weights are fixed, makes evaluation repeatable</span>
+<span class="s0">val_loader </span><span class="s3">= </span><span class="s0">DataLoader</span><span class="s3">(</span><span class="s0">val_dataset</span><span class="s3">, </span><span class="s0">batch_size</span><span class="s3">=</span><span class="s0">batch_size</span><span class="s3">, </span><span class="s0">shuffle</span><span class="s3">=</span><span class="s2">False</span><span class="s3">)</span>
+<span class="s0">test_loader </span><span class="s3">= </span><span class="s0">DataLoader</span><span class="s3">(</span><span class="s0">test_dataset</span><span class="s3">, </span><span class="s0">batch_size</span><span class="s3">=</span><span class="s0">batch_size</span><span class="s3">, </span><span class="s0">shuffle</span><span class="s3">=</span><span class="s2">False</span><span class="s3">)</span>
+
+<span class="s1"># Maps indeces 0-9 (labels) to class names</span>
+<span class="s0">class_names </span><span class="s3">= [</span>
+    <span class="s4">&quot;T-shirt/top&quot;</span><span class="s3">,</span>
+    <span class="s4">&quot;Trouser&quot;</span><span class="s3">,</span>
+    <span class="s4">&quot;Pullover&quot;</span><span class="s3">,</span>
+    <span class="s4">&quot;Dress&quot;</span><span class="s3">,</span>
+    <span class="s4">&quot;Coat&quot;</span><span class="s3">,</span>
+    <span class="s4">&quot;Sandal&quot;</span><span class="s3">,</span>
+    <span class="s4">&quot;Shirt&quot;</span><span class="s3">,</span>
+    <span class="s4">&quot;Sneaker&quot;</span><span class="s3">,</span>
+    <span class="s4">&quot;Bag&quot;</span><span class="s3">,</span>
+    <span class="s4">&quot;Ankle boot&quot;</span><span class="s3">,</span>
+<span class="s3">]</span><hr class="ls0"><span class="s0">#%% md 
+Base Fashion MNIST Model Observations: 
+* batch_size of 64 
+* (in final prediction after convolutional blocks) nn.Linear(64 * 7 * 7, 128) 
+* (in final prediction after convolutional blocks) nn.Dropout(0.3) 
+* 2 convolutional blocks 
+* 10 training epochs, changed to 30 <hr class="ls0">#%% 
+</span>
+<span class="s1"># Base Model</span>
+
+<span class="s1"># Defines and initializes the CNN</span>
+<span class="s2">class </span><span class="s0">FashionCNNBase</span><span class="s3">(</span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Module</span><span class="s3">):</span>
+    <span class="s1"># Self refers to the instance of a class being created, object is being instantiated through the constructor</span>
+    <span class="s2">def </span><span class="s0">__init__</span><span class="s3">(</span><span class="s0">self</span><span class="s3">):</span>
+        <span class="s0">super</span><span class="s3">(</span><span class="s0">FashionCNNBase</span><span class="s3">, </span><span class="s0">self</span><span class="s3">).</span><span class="s0">__init__</span><span class="s3">()</span>
+
+        <span class="s1"># Extracts features from the input images in 2 sequential blocks</span>
+        <span class="s0">self</span><span class="s3">.</span><span class="s0">features </span><span class="s3">= </span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Sequential</span><span class="s3">(</span>
+        <span class="s1"># 1st Convolutional Block</span>
+            <span class="s1"># 1 channel grayscale image is put through 32 filters of size 3</span>
+            <span class="s1"># Number of filters determines depth of feature map, in 1st block, catches corners and edges</span>
+            <span class="s1"># Padding keeps shape of the tensor consistent by adding zeroes to the borders!</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Conv2d</span><span class="s3">(</span><span class="s0">in_channels</span><span class="s3">=</span><span class="s5">1</span><span class="s3">, </span><span class="s0">out_channels</span><span class="s3">=</span><span class="s5">32</span><span class="s3">, </span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">3</span><span class="s3">, </span><span class="s0">padding</span><span class="s3">=</span><span class="s5">1</span><span class="s3">),</span>
+            <span class="s1"># Standardizes the feature activation (output of a neuron) for better training</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">BatchNorm2d</span><span class="s3">(</span><span class="s5">32</span><span class="s3">),</span>
+            <span class="s1"># Adds nonlinearity to class considerations</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+
+            <span class="s1"># Performs max pooling, which keeps only max value from defined window to reduce comp load/overfitting</span>
+            <span class="s1"># Kernel is sliding window that looks at a set of data to find a max number</span>
+            <span class="s1"># Downsamples 32 channel feature map</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">MaxPool2d</span><span class="s3">(</span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">2</span><span class="s3">, </span><span class="s0">stride</span><span class="s3">=</span><span class="s5">2</span><span class="s3">),</span>
+            <span class="s1"># 2nd Convolutional Block</span>
+            <span class="s1"># Maps 32 channel features (feature activation) to 64 filters of size 3</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Conv2d</span><span class="s3">(</span><span class="s0">in_channels</span><span class="s3">=</span><span class="s5">32</span><span class="s3">, </span><span class="s0">out_channels</span><span class="s3">=</span><span class="s5">64</span><span class="s3">, </span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">3</span><span class="s3">, </span><span class="s0">padding</span><span class="s3">=</span><span class="s5">1</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">BatchNorm2d</span><span class="s3">(</span><span class="s5">64</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">MaxPool2d</span><span class="s3">(</span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">2</span><span class="s3">, </span><span class="s0">stride</span><span class="s3">=</span><span class="s5">2</span><span class="s3">),</span>
+
+        <span class="s3">)</span>
+
+        <span class="s1"># Defines classifier attribute of neural network to convert feature activations into final predictions</span>
+        <span class="s0">self</span><span class="s3">.</span><span class="s0">classifier </span><span class="s3">= </span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Sequential</span><span class="s3">(</span>
+            <span class="s1"># Converts the 3d feature tensor into a 1d vector (flat array of numbers)</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Flatten</span><span class="s3">(),</span>
+            <span class="s1"># 1st layer</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Linear</span><span class="s3">(</span><span class="s5">64 </span><span class="s3">* </span><span class="s5">7 </span><span class="s3">* </span><span class="s5">7</span><span class="s3">, </span><span class="s5">128</span><span class="s3">),</span>
+            <span class="s1"># Adds nonlinearity to class considerations</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+            <span class="s1"># Sets 30% of neuron activations to 0 during forward pass training</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Dropout</span><span class="s3">(</span><span class="s5">0.3</span><span class="s3">),</span>
+            <span class="s1"># 2nd layer connects the resulting output nodes (128) to the target classes (10)</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Linear</span><span class="s3">(</span><span class="s5">128</span><span class="s3">, </span><span class="s5">10</span><span class="s3">),</span>
+        <span class="s3">)</span>
+
+    <span class="s2">def </span><span class="s0">forward</span><span class="s3">(</span><span class="s0">self</span><span class="s3">, </span><span class="s0">x</span><span class="s3">):</span>
+        <span class="s0">x </span><span class="s3">= </span><span class="s0">self</span><span class="s3">.</span><span class="s0">features</span><span class="s3">(</span><span class="s0">x</span><span class="s3">)</span>
+        <span class="s0">x </span><span class="s3">= </span><span class="s0">self</span><span class="s3">.</span><span class="s0">classifier</span><span class="s3">(</span><span class="s0">x</span><span class="s3">)</span>
+        <span class="s2">return </span><span class="s0">x</span>
+
+<span class="s0">model </span><span class="s3">= </span><span class="s0">FashionCNNBase</span><span class="s3">().</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">)</span>
+<span class="s0">print</span><span class="s3">(</span><span class="s0">model</span><span class="s3">)</span>
+<span class="s0">run_name </span><span class="s3">= </span><span class="s4">&quot;cnn_2blk_base&quot;</span><hr class="ls0"><span class="s0">#%% md 
+#### **Adding another convolutional layer** <hr class="ls0">#%% 
+</span><span class="s1"># Adding 3rd Convolutional Block</span>
+
+<span class="s2">class </span><span class="s0">FashionCNN3Blck</span><span class="s3">(</span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Module</span><span class="s3">):</span>
+    <span class="s2">def </span><span class="s0">__init__</span><span class="s3">(</span><span class="s0">self</span><span class="s3">):</span>
+        <span class="s0">super</span><span class="s3">(</span><span class="s0">FashionCNN3Blck</span><span class="s3">, </span><span class="s0">self</span><span class="s3">).</span><span class="s0">__init__</span><span class="s3">()</span>
+        <span class="s0">self</span><span class="s3">.</span><span class="s0">features </span><span class="s3">= </span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Sequential</span><span class="s3">(</span>
+        <span class="s1"># 1st Convolutional Block</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Conv2d</span><span class="s3">(</span><span class="s0">in_channels</span><span class="s3">=</span><span class="s5">1</span><span class="s3">, </span><span class="s0">out_channels</span><span class="s3">=</span><span class="s5">32</span><span class="s3">, </span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">3</span><span class="s3">, </span><span class="s0">padding</span><span class="s3">=</span><span class="s5">1</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">BatchNorm2d</span><span class="s3">(</span><span class="s5">32</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+            <span class="s1"># Downsamples 32 channel feature map</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">MaxPool2d</span><span class="s3">(</span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">2</span><span class="s3">, </span><span class="s0">stride</span><span class="s3">=</span><span class="s5">2</span><span class="s3">),</span>
+        <span class="s1"># 2nd Convolutional Block</span>
+            <span class="s1"># Maps 32 channel features (feature activation) to 64 filters of size 3</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Conv2d</span><span class="s3">(</span><span class="s0">in_channels</span><span class="s3">=</span><span class="s5">32</span><span class="s3">, </span><span class="s0">out_channels</span><span class="s3">=</span><span class="s5">64</span><span class="s3">, </span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">3</span><span class="s3">, </span><span class="s0">padding</span><span class="s3">=</span><span class="s5">1</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">BatchNorm2d</span><span class="s3">(</span><span class="s5">64</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">MaxPool2d</span><span class="s3">(</span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">2</span><span class="s3">, </span><span class="s0">stride</span><span class="s3">=</span><span class="s5">2</span><span class="s3">),</span>
+        <span class="s1"># 3rd Convolutional Block</span>
+            <span class="s1"># No pooling here in order to keep 7x7 spatial resolution</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Conv2d</span><span class="s3">(</span><span class="s0">in_channels</span><span class="s3">=</span><span class="s5">64</span><span class="s3">, </span><span class="s0">out_channels</span><span class="s3">=</span><span class="s5">128</span><span class="s3">, </span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">3</span><span class="s3">, </span><span class="s0">padding</span><span class="s3">=</span><span class="s5">1</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">BatchNorm2d</span><span class="s3">(</span><span class="s5">128</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">()</span>
+        <span class="s3">)</span>
+
+        <span class="s0">self</span><span class="s3">.</span><span class="s0">classifier </span><span class="s3">= </span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Sequential</span><span class="s3">(</span>
+            <span class="s1"># Converts the 3d feature tensor into a 1d vector (flat array of numbers)</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Flatten</span><span class="s3">(),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Linear</span><span class="s3">(</span><span class="s5">128 </span><span class="s3">* </span><span class="s5">7 </span><span class="s3">* </span><span class="s5">7</span><span class="s3">, </span><span class="s5">128</span><span class="s3">),</span>
+            <span class="s1"># Adds nonlinearity to class considerations</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+            <span class="s1"># Sets 30% of neuron activations to 0 during forward pass training</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Dropout</span><span class="s3">(</span><span class="s5">0.3</span><span class="s3">),</span>
+            <span class="s1"># 2nd layer connects the resulting output nodes (128) to the target classes (10)</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Linear</span><span class="s3">(</span><span class="s5">128</span><span class="s3">, </span><span class="s5">10</span><span class="s3">),</span>
+        <span class="s3">)</span>
+
+    <span class="s2">def </span><span class="s0">forward</span><span class="s3">(</span><span class="s0">self</span><span class="s3">, </span><span class="s0">x</span><span class="s3">):</span>
+        <span class="s0">x </span><span class="s3">= </span><span class="s0">self</span><span class="s3">.</span><span class="s0">features</span><span class="s3">(</span><span class="s0">x</span><span class="s3">)</span>
+        <span class="s0">x </span><span class="s3">= </span><span class="s0">self</span><span class="s3">.</span><span class="s0">classifier</span><span class="s3">(</span><span class="s0">x</span><span class="s3">)</span>
+        <span class="s2">return </span><span class="s0">x</span>
+
+<span class="s0">model </span><span class="s3">= </span><span class="s0">FashionCNN3Blck</span><span class="s3">().</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">)</span>
+<span class="s0">print</span><span class="s3">(</span><span class="s0">model</span><span class="s3">)</span>
+<span class="s0">run_name </span><span class="s3">= </span><span class="s4">&quot;cnn_3blk&quot;</span><hr class="ls0"><span class="s0">#%% md 
+#### **Increasing Dropout From .3 to .4** <hr class="ls0">#%% 
+</span>
+<span class="s1"># Increasing dropout from .3 to .4</span>
+
+<span class="s1"># Defines and initializes the CNN</span>
+<span class="s2">class </span><span class="s0">FashionCNNDrop04</span><span class="s3">(</span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Module</span><span class="s3">):</span>
+    <span class="s2">def </span><span class="s0">__init__</span><span class="s3">(</span><span class="s0">self</span><span class="s3">):</span>
+        <span class="s0">super</span><span class="s3">(</span><span class="s0">FashionCNNDrop04</span><span class="s3">, </span><span class="s0">self</span><span class="s3">).</span><span class="s0">__init__</span><span class="s3">()</span>
+        <span class="s0">self</span><span class="s3">.</span><span class="s0">features </span><span class="s3">= </span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Sequential</span><span class="s3">(</span>
+        <span class="s1">#1st Convolutional Block</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Conv2d</span><span class="s3">(</span><span class="s0">in_channels</span><span class="s3">=</span><span class="s5">1</span><span class="s3">, </span><span class="s0">out_channels</span><span class="s3">=</span><span class="s5">32</span><span class="s3">, </span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">3</span><span class="s3">, </span><span class="s0">padding</span><span class="s3">=</span><span class="s5">1</span><span class="s3">),</span>
+            <span class="s1"># Standardizes the feature activation (output of a neuron) for better training</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">BatchNorm2d</span><span class="s3">(</span><span class="s5">32</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+        <span class="s1">#2nd Convolutional Block</span>
+            <span class="s1"># Downsamples 32 channel feature map</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">MaxPool2d</span><span class="s3">(</span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">2</span><span class="s3">, </span><span class="s0">stride</span><span class="s3">=</span><span class="s5">2</span><span class="s3">),</span>
+            <span class="s1"># Maps 32 channel features (feature activation) to 64 filters of size 3</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Conv2d</span><span class="s3">(</span><span class="s0">in_channels</span><span class="s3">=</span><span class="s5">32</span><span class="s3">, </span><span class="s0">out_channels</span><span class="s3">=</span><span class="s5">64</span><span class="s3">, </span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">3</span><span class="s3">, </span><span class="s0">padding</span><span class="s3">=</span><span class="s5">1</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">BatchNorm2d</span><span class="s3">(</span><span class="s5">64</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">MaxPool2d</span><span class="s3">(</span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">2</span><span class="s3">, </span><span class="s0">stride</span><span class="s3">=</span><span class="s5">2</span><span class="s3">),</span>
+        <span class="s3">)</span>
+
+        <span class="s0">self</span><span class="s3">.</span><span class="s0">classifier </span><span class="s3">= </span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Sequential</span><span class="s3">(</span>
+            <span class="s1"># Converts the 3d feature tensor into a 1d vector (flat array of numbers)</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Flatten</span><span class="s3">(),</span>
+            <span class="s1"># 1st Layer</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Linear</span><span class="s3">(</span><span class="s5">64 </span><span class="s3">* </span><span class="s5">7 </span><span class="s3">* </span><span class="s5">7</span><span class="s3">, </span><span class="s5">128</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+            <span class="s1"># Sets 40% of neuron activations to 0 during forward pass training</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Dropout</span><span class="s3">(</span><span class="s5">0.4</span><span class="s3">),</span>
+            <span class="s1"># 2nd layer connects the resulting output nodes (128) to the target classes (10)</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Linear</span><span class="s3">(</span><span class="s5">128</span><span class="s3">, </span><span class="s5">10</span><span class="s3">),</span>
+        <span class="s3">)</span>
+
+    <span class="s1"># Forward propagation</span>
+    <span class="s2">def </span><span class="s0">forward</span><span class="s3">(</span><span class="s0">self</span><span class="s3">, </span><span class="s0">x</span><span class="s3">):</span>
+        <span class="s0">x </span><span class="s3">= </span><span class="s0">self</span><span class="s3">.</span><span class="s0">features</span><span class="s3">(</span><span class="s0">x</span><span class="s3">)</span>
+        <span class="s0">x </span><span class="s3">= </span><span class="s0">self</span><span class="s3">.</span><span class="s0">classifier</span><span class="s3">(</span><span class="s0">x</span><span class="s3">)</span>
+        <span class="s2">return </span><span class="s0">x</span>
+
+<span class="s1"># Instantiates model and puts parameters into device memory</span>
+<span class="s0">model </span><span class="s3">= </span><span class="s0">FashionCNNDrop04</span><span class="s3">().</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">)</span>
+<span class="s0">print</span><span class="s3">(</span><span class="s0">model</span><span class="s3">)</span>
+<span class="s1"># differentiates model during training in results list</span>
+<span class="s0">run_name </span><span class="s3">= </span><span class="s4">&quot;cnn_2blk_drop04&quot;</span><hr class="ls0"><span class="s0">#%% md 
+### **Increasing Dropout from .4 to .5** <hr class="ls0">#%% 
+</span><span class="s1"># Increasing dropout from .4 to .5</span>
+
+<span class="s1"># Defines and initializes the CNN</span>
+<span class="s2">class </span><span class="s0">FashionCNNDrop05</span><span class="s3">(</span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Module</span><span class="s3">):</span>
+    <span class="s2">def </span><span class="s0">__init__</span><span class="s3">(</span><span class="s0">self</span><span class="s3">):</span>
+        <span class="s0">super</span><span class="s3">(</span><span class="s0">FashionCNNDrop05</span><span class="s3">, </span><span class="s0">self</span><span class="s3">).</span><span class="s0">__init__</span><span class="s3">()</span>
+        <span class="s0">self</span><span class="s3">.</span><span class="s0">features </span><span class="s3">= </span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Sequential</span><span class="s3">(</span>
+        <span class="s1">#1st Convolutional Block</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Conv2d</span><span class="s3">(</span><span class="s0">in_channels</span><span class="s3">=</span><span class="s5">1</span><span class="s3">, </span><span class="s0">out_channels</span><span class="s3">=</span><span class="s5">32</span><span class="s3">, </span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">3</span><span class="s3">, </span><span class="s0">padding</span><span class="s3">=</span><span class="s5">1</span><span class="s3">),</span>
+            <span class="s1"># Standardizes the feature activation (output of a neuron) for better training</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">BatchNorm2d</span><span class="s3">(</span><span class="s5">32</span><span class="s3">),</span>
+            <span class="s1"># Introduces non-linearity, allowing the model to find complex target variables</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+            <span class="s1"># Downsamples 32 channel feature map</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">MaxPool2d</span><span class="s3">(</span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">2</span><span class="s3">, </span><span class="s0">stride</span><span class="s3">=</span><span class="s5">2</span><span class="s3">),</span>
+            <span class="s1"># 2nd Convolutional Block</span>
+            <span class="s1"># Maps 32 channel features (feature activation) to 64 filters of size 3</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Conv2d</span><span class="s3">(</span><span class="s0">in_channels</span><span class="s3">=</span><span class="s5">32</span><span class="s3">, </span><span class="s0">out_channels</span><span class="s3">=</span><span class="s5">64</span><span class="s3">, </span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">3</span><span class="s3">, </span><span class="s0">padding</span><span class="s3">=</span><span class="s5">1</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">BatchNorm2d</span><span class="s3">(</span><span class="s5">64</span><span class="s3">),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">MaxPool2d</span><span class="s3">(</span><span class="s0">kernel_size</span><span class="s3">=</span><span class="s5">2</span><span class="s3">, </span><span class="s0">stride</span><span class="s3">=</span><span class="s5">2</span><span class="s3">),</span>
+        <span class="s3">)</span>
+
+        <span class="s0">self</span><span class="s3">.</span><span class="s0">classifier </span><span class="s3">= </span><span class="s0">nn</span><span class="s3">.</span><span class="s0">Sequential</span><span class="s3">(</span>
+            <span class="s1"># Converts the 3d feature tensor into a 1d vector (flat array of numbers)</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Flatten</span><span class="s3">(),</span>
+            <span class="s1"># 1st layer</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Linear</span><span class="s3">(</span><span class="s5">64 </span><span class="s3">* </span><span class="s5">7 </span><span class="s3">* </span><span class="s5">7</span><span class="s3">, </span><span class="s5">128</span><span class="s3">),</span>
+            <span class="s1"># Adds nonlinearity to class considerations</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">ReLU</span><span class="s3">(),</span>
+
+            <span class="s1"># Sets 50% of neuron activations to 0 during forward pass training</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Dropout</span><span class="s3">(</span><span class="s5">0.5</span><span class="s3">),</span>
+
+            <span class="s1">#2nd layer connects the resulting output nodes (128) to the target classes (10)</span>
+            <span class="s0">nn</span><span class="s3">.</span><span class="s0">Linear</span><span class="s3">(</span><span class="s5">128</span><span class="s3">, </span><span class="s5">10</span><span class="s3">),</span>
+        <span class="s3">)</span>
+
+    <span class="s2">def </span><span class="s0">forward</span><span class="s3">(</span><span class="s0">self</span><span class="s3">, </span><span class="s0">x</span><span class="s3">):</span>
+        <span class="s0">x </span><span class="s3">= </span><span class="s0">self</span><span class="s3">.</span><span class="s0">features</span><span class="s3">(</span><span class="s0">x</span><span class="s3">)</span>
+        <span class="s0">x </span><span class="s3">= </span><span class="s0">self</span><span class="s3">.</span><span class="s0">classifier</span><span class="s3">(</span><span class="s0">x</span><span class="s3">)</span>
+        <span class="s2">return </span><span class="s0">x</span>
+
+<span class="s0">model </span><span class="s3">= </span><span class="s0">FashionCNNDrop05</span><span class="s3">().</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">)</span>
+<span class="s0">print</span><span class="s3">(</span><span class="s0">model</span><span class="s3">)</span>
+<span class="s0">run_name </span><span class="s3">= </span><span class="s4">&quot;cnn_2blk_drop05&quot;</span><hr class="ls0"><span class="s0">#%% md 
+### **Training, Validating, and Testing Each Ablation** <hr class="ls0">#%% 
+</span><span class="s1"># Adding early stopping</span>
+
+<span class="s1"># Creates list of tuples containing run names of models along with instantiating each model</span>
+<span class="s0">models_to_run </span><span class="s3">= [(</span><span class="s4">&quot;cnn_2blk_base&quot;</span><span class="s3">, </span><span class="s0">FashionCNNBase</span><span class="s3">()),(</span><span class="s4">&quot;cnn_3blk&quot;</span><span class="s3">, </span><span class="s0">FashionCNN3Blck</span><span class="s3">()),(</span><span class="s4">&quot;cnn_2blk_drop04&quot;</span><span class="s3">, </span><span class="s0">FashionCNNDrop04</span><span class="s3">()),(</span><span class="s4">&quot;cnn_2blk_drop05&quot;</span><span class="s3">, </span><span class="s0">FashionCNNDrop05</span><span class="s3">()),]</span>
+
+<span class="s1"># Unpacks each tuple in models_to_run according to run_name and model</span>
+<span class="s2">for </span><span class="s0">run_name</span><span class="s3">, </span><span class="s0">model </span><span class="s2">in </span><span class="s0">models_to_run</span><span class="s3">:</span>
+    <span class="s1"># Moves model parameters to device target memory</span>
+    <span class="s0">model </span><span class="s3">= </span><span class="s0">model</span><span class="s3">.</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">)</span>
+    <span class="s1"># Creates loss function to measure CNN's predictions against true labels</span>
+    <span class="s0">criterion </span><span class="s3">= </span><span class="s0">nn</span><span class="s3">.</span><span class="s0">CrossEntropyLoss</span><span class="s3">()</span>
+    <span class="s1"># Optimization Algorithm</span>
+    <span class="s1"># * Adam = adaptive moment estimation, calculates adaptive learning rates for parameters based on past gradients</span>
+    <span class="s1"># * model.parameters() are all the weights and biases across the model</span>
+    <span class="s1"># * lr is the learning rate, or how large of steps model can take to update weights (.001 is default)</span>
+    <span class="s0">optimizer </span><span class="s3">= </span><span class="s0">optim</span><span class="s3">.</span><span class="s0">Adam</span><span class="s3">(</span><span class="s0">model</span><span class="s3">.</span><span class="s0">parameters</span><span class="s3">(), </span><span class="s0">lr</span><span class="s3">=</span><span class="s5">0.001</span><span class="s3">)</span>
+
+    <span class="s1"># Number of full passes through the data set to train the model</span>
+    <span class="s0">num_epochs </span><span class="s3">= </span><span class="s5">30</span>
+    <span class="s1"># Patience threshold for no-improvement counter, when patience hits 3 training stops</span>
+    <span class="s0">patience </span><span class="s3">= </span><span class="s5">3</span>
+    <span class="s0">best_val_loss </span><span class="s3">= </span><span class="s0">float</span><span class="s3">(</span><span class="s4">'inf'</span><span class="s3">)</span>
+    <span class="s0">best_val_acc </span><span class="s3">= </span><span class="s5">0.0</span>
+    <span class="s1"># Counter for no-improvement</span>
+    <span class="s0">patience_counter </span><span class="s3">= </span><span class="s5">0</span>
+    <span class="s0">best_epoch </span><span class="s3">= </span><span class="s5">0</span>
+
+    <span class="s1"># Creates checkpoints directory to save model metrics on final epoch</span>
+    <span class="s0">os</span><span class="s3">.</span><span class="s0">makedirs</span><span class="s3">(</span><span class="s4">&quot;checkpoints&quot;</span><span class="s3">, </span><span class="s0">exist_ok</span><span class="s3">=</span><span class="s2">True</span><span class="s3">)</span>
+    <span class="s1"># Holds path string for a run's checkpoint file</span>
+    <span class="s0">ckpt_path </span><span class="s3">= </span><span class="s0">os</span><span class="s3">.</span><span class="s0">path</span><span class="s3">.</span><span class="s0">join</span><span class="s3">(</span><span class="s4">&quot;checkpoints&quot;</span><span class="s3">, </span><span class="s4">f&quot;</span><span class="s2">{</span><span class="s0">run_name</span><span class="s2">}</span><span class="s4">.pth&quot;</span><span class="s3">)</span>
+
+    <span class="s1"># Training loop which goes through 30 epochs</span>
+    <span class="s2">for </span><span class="s0">epoch </span><span class="s2">in </span><span class="s0">range</span><span class="s3">(</span><span class="s0">num_epochs</span><span class="s3">):</span>
+        <span class="s1"># Training Phase</span>
+        <span class="s0">model</span><span class="s3">.</span><span class="s0">train</span><span class="s3">()</span>
+        <span class="s0">running_loss </span><span class="s3">= </span><span class="s5">0.0</span>
+        <span class="s0">correct </span><span class="s3">= </span><span class="s5">0</span>
+        <span class="s0">total </span><span class="s3">= </span><span class="s5">0</span>
+        <span class="s1"># Iterates through mini batches from train_loader. Additionally, shows progress bar of training</span>
+        <span class="s2">for </span><span class="s0">images</span><span class="s3">, </span><span class="s0">labels </span><span class="s2">in </span><span class="s0">tqdm</span><span class="s3">(</span><span class="s0">train_loader</span><span class="s3">, </span><span class="s0">desc</span><span class="s3">=</span><span class="s4">f&quot;</span><span class="s2">{</span><span class="s0">run_name</span><span class="s2">} </span><span class="s4">| Epoch-</span><span class="s2">{</span><span class="s0">epoch </span><span class="s3">+ </span><span class="s5">1</span><span class="s2">} </span><span class="s4">(Train)&quot;</span><span class="s3">):</span>
+            <span class="s1"># Moves image tensors and label tensors to your preferred device</span>
+            <span class="s0">images</span><span class="s3">, </span><span class="s0">labels </span><span class="s3">= </span><span class="s0">images</span><span class="s3">.</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">), </span><span class="s0">labels</span><span class="s3">.</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">)</span>
+             <span class="s1"># Resets gradients so they don't accumulate</span>
+            <span class="s0">optimizer</span><span class="s3">.</span><span class="s0">zero_grad</span><span class="s3">()</span>
+            <span class="s1"># Forward propagation, passes mini batch of images into the CNN</span>
+            <span class="s0">outputs </span><span class="s3">= </span><span class="s0">model</span><span class="s3">(</span><span class="s0">images</span><span class="s3">)</span>
+            <span class="s1"># Calculates the error score by comparing outputs against hard truth labels</span>
+            <span class="s0">loss </span><span class="s3">= </span><span class="s0">criterion</span><span class="s3">(</span><span class="s0">outputs</span><span class="s3">, </span><span class="s0">labels</span><span class="s3">)</span>
+            <span class="s1"># Back propagation, Computes gradient (derivative) of loss with respect to learnable weights in model</span>
+            <span class="s0">loss</span><span class="s3">.</span><span class="s0">backward</span><span class="s3">()</span>
+            <span class="s1"># Updates models weights using computed gradients and Adam updates parameters</span>
+            <span class="s0">optimizer</span><span class="s3">.</span><span class="s0">step</span><span class="s3">()</span>
+            <span class="s1"># Accumulates total loss of model</span>
+            <span class="s0">running_loss </span><span class="s3">+= </span><span class="s0">loss</span><span class="s3">.</span><span class="s0">item</span><span class="s3">() * </span><span class="s0">images</span><span class="s3">.</span><span class="s0">size</span><span class="s3">(</span><span class="s5">0</span><span class="s3">)</span>
+            <span class="s1"># Gets class predictions along dimension 1</span>
+            <span class="s0">_</span><span class="s3">, </span><span class="s0">predicted </span><span class="s3">= </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">max</span><span class="s3">(</span><span class="s0">outputs</span><span class="s3">, </span><span class="s5">1</span><span class="s3">)</span>
+            <span class="s1"># Tracks total samples (processed images)</span>
+            <span class="s0">total </span><span class="s3">+= </span><span class="s0">labels</span><span class="s3">.</span><span class="s0">size</span><span class="s3">(</span><span class="s5">0</span><span class="s3">)</span>
+            <span class="s0">correct </span><span class="s3">+= (</span><span class="s0">predicted </span><span class="s3">== </span><span class="s0">labels</span><span class="s3">).</span><span class="s0">sum</span><span class="s3">().</span><span class="s0">item</span><span class="s3">()</span>
+
+        <span class="s0">epoch_loss </span><span class="s3">= </span><span class="s0">running_loss </span><span class="s3">/ </span><span class="s0">total</span>
+        <span class="s0">epoch_acc </span><span class="s3">= (</span><span class="s0">correct </span><span class="s3">/ </span><span class="s0">total</span><span class="s3">) * </span><span class="s5">100</span>
+        <span class="s0">print</span><span class="s3">(</span><span class="s4">f&quot;Epoch [</span><span class="s2">{</span><span class="s0">epoch </span><span class="s3">+ </span><span class="s5">1</span><span class="s2">}</span><span class="s4">/</span><span class="s2">{</span><span class="s0">num_epochs</span><span class="s2">}</span><span class="s4">] - Training Loss: </span><span class="s2">{</span><span class="s0">epoch_loss</span><span class="s2">:</span><span class="s4">.4f</span><span class="s2">} </span><span class="s4">| Training Accuracy: </span><span class="s2">{</span><span class="s0">epoch_acc</span><span class="s2">:</span><span class="s4">.2f</span><span class="s2">}</span><span class="s4">%&quot;</span><span class="s3">)</span>
+
+        <span class="s1"># Validation Phase</span>
+        <span class="s0">model</span><span class="s3">.</span><span class="s0">eval</span><span class="s3">()</span>
+        <span class="s0">val_loss </span><span class="s3">= </span><span class="s5">0.0</span>
+        <span class="s0">val_correct </span><span class="s3">= </span><span class="s5">0</span>
+        <span class="s0">val_total </span><span class="s3">= </span><span class="s5">0</span>
+        <span class="s2">with </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">no_grad</span><span class="s3">():</span>
+            <span class="s2">for </span><span class="s0">images</span><span class="s3">, </span><span class="s0">labels </span><span class="s2">in </span><span class="s0">tqdm</span><span class="s3">(</span><span class="s0">val_loader</span><span class="s3">, </span><span class="s0">desc</span><span class="s3">=</span><span class="s4">f&quot;</span><span class="s2">{</span><span class="s0">run_name</span><span class="s2">} </span><span class="s4">| Epoch-</span><span class="s2">{</span><span class="s0">epoch </span><span class="s3">+ </span><span class="s5">1</span><span class="s2">} </span><span class="s4">(Validation)&quot;</span><span class="s3">):</span>
+                <span class="s0">images</span><span class="s3">, </span><span class="s0">labels </span><span class="s3">= </span><span class="s0">images</span><span class="s3">.</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">), </span><span class="s0">labels</span><span class="s3">.</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">)</span>
+                <span class="s0">outputs </span><span class="s3">= </span><span class="s0">model</span><span class="s3">(</span><span class="s0">images</span><span class="s3">)</span>
+                <span class="s0">loss </span><span class="s3">= </span><span class="s0">criterion</span><span class="s3">(</span><span class="s0">outputs</span><span class="s3">, </span><span class="s0">labels</span><span class="s3">)</span>
+                <span class="s0">val_loss </span><span class="s3">+= </span><span class="s0">loss</span><span class="s3">.</span><span class="s0">item</span><span class="s3">() * </span><span class="s0">images</span><span class="s3">.</span><span class="s0">size</span><span class="s3">(</span><span class="s5">0</span><span class="s3">)</span>
+                <span class="s0">_</span><span class="s3">, </span><span class="s0">predicted </span><span class="s3">= </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">max</span><span class="s3">(</span><span class="s0">outputs</span><span class="s3">, </span><span class="s5">1</span><span class="s3">)</span>
+                <span class="s0">val_total </span><span class="s3">+= </span><span class="s0">labels</span><span class="s3">.</span><span class="s0">size</span><span class="s3">(</span><span class="s5">0</span><span class="s3">)</span>
+                <span class="s0">val_correct </span><span class="s3">+= (</span><span class="s0">predicted </span><span class="s3">== </span><span class="s0">labels</span><span class="s3">).</span><span class="s0">sum</span><span class="s3">().</span><span class="s0">item</span><span class="s3">()</span>
+
+        <span class="s0">final_val_loss </span><span class="s3">= </span><span class="s0">val_loss </span><span class="s3">/ </span><span class="s0">val_total</span>
+        <span class="s0">final_val_accuracy </span><span class="s3">= (</span><span class="s0">val_correct </span><span class="s3">/ </span><span class="s0">val_total</span><span class="s3">) * </span><span class="s5">100</span>
+        <span class="s0">print</span><span class="s3">(</span><span class="s4">f&quot;Validation Loss: </span><span class="s2">{</span><span class="s0">final_val_loss</span><span class="s2">:</span><span class="s4">.4f</span><span class="s2">} </span><span class="s4">| Validation Accuracy: </span><span class="s2">{</span><span class="s0">final_val_accuracy</span><span class="s2">:</span><span class="s4">.2f</span><span class="s2">}</span><span class="s4">%&quot;</span><span class="s3">)</span>
+
+        <span class="s1"># Early Stopping</span>
+        <span class="s2">if </span><span class="s0">final_val_loss </span><span class="s3">&lt; </span><span class="s0">best_val_loss</span><span class="s3">:</span>
+            <span class="s0">best_val_loss </span><span class="s3">= </span><span class="s0">final_val_loss</span>
+            <span class="s0">best_epoch </span><span class="s3">= </span><span class="s0">epoch </span><span class="s3">+ </span><span class="s5">1</span>
+            <span class="s0">patience_counter </span><span class="s3">= </span><span class="s5">0</span>
+            <span class="s0">best_val_acc </span><span class="s3">= </span><span class="s0">final_val_accuracy</span>
+            <span class="s1"># Puts model's learned parameters (weights and biases) into ckpt_path</span>
+            <span class="s0">torch</span><span class="s3">.</span><span class="s0">save</span><span class="s3">(</span><span class="s0">model</span><span class="s3">.</span><span class="s0">state_dict</span><span class="s3">(), </span><span class="s0">ckpt_path</span><span class="s3">)</span>
+            <span class="s0">print</span><span class="s3">(</span><span class="s4">f&quot; -&gt; Validation loss improved to </span><span class="s2">{</span><span class="s0">best_val_loss</span><span class="s2">:</span><span class="s4">.4f</span><span class="s2">}</span><span class="s4">. Saving model weights.</span><span class="s2">\n</span><span class="s4">&quot;</span><span class="s3">)</span>
+        <span class="s2">else</span><span class="s3">:</span>
+            <span class="s0">patience_counter </span><span class="s3">+= </span><span class="s5">1</span>
+            <span class="s0">print</span><span class="s3">(</span><span class="s4">f&quot; -&gt; No validation improvement over best </span><span class="s2">{</span><span class="s0">best_val_loss</span><span class="s2">:</span><span class="s4">.4f</span><span class="s2">} </span><span class="s4">(epoch </span><span class="s2">{</span><span class="s0">best_epoch</span><span class="s2">}</span><span class="s4">). Patience count: </span><span class="s2">{</span><span class="s0">patience_counter</span><span class="s2">}</span><span class="s4">/</span><span class="s2">{</span><span class="s0">patience</span><span class="s2">}\n</span><span class="s4">&quot;</span><span class="s3">)</span>
+            <span class="s2">if </span><span class="s0">patience_counter </span><span class="s3">&gt;= </span><span class="s0">patience</span><span class="s3">:</span>
+                <span class="s0">print</span><span class="s3">(</span><span class="s4">f&quot;</span><span class="s2">\n</span><span class="s4">Early stopping triggered at epoch </span><span class="s2">{</span><span class="s0">epoch </span><span class="s3">+ </span><span class="s5">1</span><span class="s2">}</span><span class="s4">!&quot;</span><span class="s3">)</span>
+                <span class="s0">print</span><span class="s3">(</span><span class="s4">&quot;Stopping training to prevent overfitting.&quot;</span><span class="s3">)</span>
+                <span class="s2">break</span>
+
+    <span class="s1"># Reload best checkpoint once after training finishes</span>
+    <span class="s1"># Loads saved dictionary from ckpt_path into memory</span>
+    <span class="s1"># map_location remaps tensors onto target device</span>
+    <span class="s1"># weights_only=True restricts deserialization (bytes -&gt; memory objects, tensors)</span>
+    <span class="s0">state_dict </span><span class="s3">= </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">load</span><span class="s3">(</span><span class="s0">ckpt_path</span><span class="s3">, </span><span class="s0">map_location</span><span class="s3">=</span><span class="s0">device</span><span class="s3">, </span><span class="s0">weights_only</span><span class="s3">=</span><span class="s2">True</span><span class="s3">)</span>
+    <span class="s1"># Copies loaded tensors into matching layers of model in place</span>
+    <span class="s0">model</span><span class="s3">.</span><span class="s0">load_state_dict</span><span class="s3">(</span><span class="s0">state_dict</span><span class="s3">)</span>
+    <span class="s0">print</span><span class="s3">(</span><span class="s4">f&quot;Loaded best model weights from </span><span class="s2">{</span><span class="s0">ckpt_path</span><span class="s2">} </span><span class="s4">(epoch </span><span class="s2">{</span><span class="s0">best_epoch</span><span class="s2">}</span><span class="s4">)!&quot;</span><span class="s3">)</span>
+
+    <span class="s1"># Testing Phase</span>
+    <span class="s0">model</span><span class="s3">.</span><span class="s0">eval</span><span class="s3">()</span>
+    <span class="s0">test_loss </span><span class="s3">= </span><span class="s5">0.0</span>
+    <span class="s0">correct </span><span class="s3">= </span><span class="s5">0</span>
+    <span class="s0">total </span><span class="s3">= </span><span class="s5">0</span>
+    <span class="s2">with </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">no_grad</span><span class="s3">():</span>
+        <span class="s2">for </span><span class="s0">images</span><span class="s3">, </span><span class="s0">labels </span><span class="s2">in </span><span class="s0">tqdm</span><span class="s3">(</span><span class="s0">test_loader</span><span class="s3">, </span><span class="s0">desc</span><span class="s3">=</span><span class="s4">f&quot;</span><span class="s2">{</span><span class="s0">run_name</span><span class="s2">} </span><span class="s4">(Testing)&quot;</span><span class="s3">):</span>
+            <span class="s0">images</span><span class="s3">, </span><span class="s0">labels </span><span class="s3">= </span><span class="s0">images</span><span class="s3">.</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">), </span><span class="s0">labels</span><span class="s3">.</span><span class="s0">to</span><span class="s3">(</span><span class="s0">device</span><span class="s3">)</span>
+            <span class="s0">outputs </span><span class="s3">= </span><span class="s0">model</span><span class="s3">(</span><span class="s0">images</span><span class="s3">)</span>
+            <span class="s0">loss </span><span class="s3">= </span><span class="s0">criterion</span><span class="s3">(</span><span class="s0">outputs</span><span class="s3">, </span><span class="s0">labels</span><span class="s3">)</span>
+            <span class="s0">test_loss </span><span class="s3">+= </span><span class="s0">loss</span><span class="s3">.</span><span class="s0">item</span><span class="s3">() * </span><span class="s0">images</span><span class="s3">.</span><span class="s0">size</span><span class="s3">(</span><span class="s5">0</span><span class="s3">)</span>
+            <span class="s0">_</span><span class="s3">, </span><span class="s0">predicted </span><span class="s3">= </span><span class="s0">torch</span><span class="s3">.</span><span class="s0">max</span><span class="s3">(</span><span class="s0">outputs</span><span class="s3">, </span><span class="s5">1</span><span class="s3">)</span>
+            <span class="s0">total </span><span class="s3">+= </span><span class="s0">labels</span><span class="s3">.</span><span class="s0">size</span><span class="s3">(</span><span class="s5">0</span><span class="s3">)</span>
+            <span class="s0">correct </span><span class="s3">+= (</span><span class="s0">predicted </span><span class="s3">== </span><span class="s0">labels</span><span class="s3">).</span><span class="s0">sum</span><span class="s3">().</span><span class="s0">item</span><span class="s3">()</span>
+
+    <span class="s0">final_loss </span><span class="s3">= </span><span class="s0">test_loss </span><span class="s3">/ </span><span class="s0">total</span>
+    <span class="s0">final_accuracy </span><span class="s3">= (</span><span class="s0">correct </span><span class="s3">/ </span><span class="s0">total</span><span class="s3">) * </span><span class="s5">100</span>
+    <span class="s0">print</span><span class="s3">(</span><span class="s4">f&quot;</span><span class="s2">\n</span><span class="s4">Final Test Loss: </span><span class="s2">{</span><span class="s0">final_loss</span><span class="s2">:</span><span class="s4">.4f</span><span class="s2">}</span><span class="s4">&quot;</span><span class="s3">)</span>
+    <span class="s0">print</span><span class="s3">(</span><span class="s4">f&quot;Final Test Accuracy: </span><span class="s2">{</span><span class="s0">final_accuracy</span><span class="s2">:</span><span class="s4">.2f</span><span class="s2">}</span><span class="s4">%&quot;</span><span class="s3">)</span>
+
+    <span class="s1">#adds each ablation run's summary dictionary to results list</span>
+    <span class="s0">results</span><span class="s3">.</span><span class="s0">append</span><span class="s3">({</span><span class="s4">&quot;run_name&quot;</span><span class="s3">: </span><span class="s0">run_name</span><span class="s3">,</span><span class="s4">&quot;best_epoch&quot;</span><span class="s3">: </span><span class="s0">best_epoch</span><span class="s3">,</span><span class="s4">&quot;best_val_loss&quot;</span><span class="s3">: </span><span class="s0">round</span><span class="s3">(</span><span class="s0">best_val_loss</span><span class="s3">, </span><span class="s5">4</span><span class="s3">),</span><span class="s4">&quot;best_val_acc_%&quot;</span><span class="s3">: </span><span class="s0">round</span><span class="s3">(</span><span class="s0">best_val_acc</span><span class="s3">, </span><span class="s5">2</span><span class="s3">),</span><span class="s4">&quot;test_loss&quot;</span><span class="s3">: </span><span class="s0">round</span><span class="s3">(</span><span class="s0">final_loss</span><span class="s3">, </span><span class="s5">4</span><span class="s3">),</span><span class="s4">&quot;test_acc_%&quot;</span><span class="s3">: </span><span class="s0">round</span><span class="s3">(</span><span class="s0">final_accuracy</span><span class="s3">, </span><span class="s5">2</span><span class="s3">),})</span><hr class="ls0"><span class="s0">#%% 
+</span><span class="s1"># Ablation study results</span>
+<span class="s1"># Creates results dataframe showing each ablation's performance overall</span>
+<span class="s0">results_df </span><span class="s3">= (</span><span class="s0">pd</span><span class="s3">.</span><span class="s0">DataFrame</span><span class="s3">(</span><span class="s0">results</span><span class="s3">).</span><span class="s0">drop_duplicates</span><span class="s3">(</span><span class="s0">subset</span><span class="s3">=[</span><span class="s4">&quot;run_name&quot;</span><span class="s3">], </span><span class="s0">keep</span><span class="s3">=</span><span class="s4">&quot;last&quot;</span><span class="s3">).</span><span class="s0">sort_values</span><span class="s3">(</span><span class="s4">&quot;test_acc_%&quot;</span><span class="s3">, </span><span class="s0">ascending</span><span class="s3">=</span><span class="s2">False</span><span class="s3">))</span>
+<span class="s0">print</span><span class="s3">(</span><span class="s0">results_df</span><span class="s3">.</span><span class="s0">to_string</span><span class="s3">(</span><span class="s0">index</span><span class="s3">=</span><span class="s2">False</span><span class="s3">))</span>
+<span class="s1"># Creates csv file with results_df dataframe</span>
+<span class="s0">results_df</span><span class="s3">.</span><span class="s0">to_csv</span><span class="s3">(</span><span class="s4">&quot;checkpoints/ablation_results.csv&quot;</span><span class="s3">, </span><span class="s0">index</span><span class="s3">=</span><span class="s2">False</span><span class="s3">)</span></pre>
+</body>
+</html>
