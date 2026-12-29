@@ -1,7 +1,6 @@
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/kali263-art/CNN_Ablation_Study/blob/master/CNN%20Classifier.ipynb)
-
 # CNN_Ablation_Study
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/kali263-art/CNN_Ablation_Study/blob/master/CNN%20Classifier.ipynb)
 Using the FashionMNIST dataset and a base CNN model, I added convolutional blocks, increased dropout, and introduced early stopping across 4 ablations to discover the best-performing configuration.
 
 ## Challenges I Faced
