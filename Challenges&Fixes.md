@@ -14,5 +14,6 @@ I also made sure to keep the test set untouched until the final evaluation.
 <br> 
 
 As my first Jupyter Notebook experiment, I originally trained each ablation independently to gather performance metrics.
+<br>
 Fix: In order to streamline training for all 4 ablations, I developed a shared experiment loop that exported each ablation's metrics into checkpoints/ablation_results.csv.
 
